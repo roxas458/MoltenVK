@@ -194,8 +194,8 @@ VkResult MVKSwapchain::getRefreshCycleDuration(VkRefreshCycleDurationGOOGLE *pRe
 	if (screen) {
 		CGDirectDisplayID displayId = [[[screen deviceDescription] objectForKey:@"NSScreenNumber"] unsignedIntValue];
 		CGDisplayModeRef mode = CGDisplayCopyDisplayMode(displayId);
-		framesPerSecond = CGDisplayModeGetRefreshRate(mode);
-		CGDisplayModeRelease(mode);
+		framesPerSecond = mode ? CGDisplayModeGetRefreshRate(mode) : 0;
+		if (mode) { CGDisplayModeRelease(mode); }
 		if (framesPerSecond == 0 && [screen respondsToSelector: @selector(maximumFramesPerSecond)])
 			framesPerSecond = [screen maximumFramesPerSecond];
 		// Builtin panels, e.g., on MacBook, report a zero refresh rate.
@@ -209,6 +209,7 @@ VkResult MVKSwapchain::getRefreshCycleDuration(VkRefreshCycleDurationGOOGLE *pRe
 	NSInteger framesPerSecond = 60;
 	if ([screen respondsToSelector: @selector(maximumFramesPerSecond)]) {
 		framesPerSecond = screen.maximumFramesPerSecond;
+		if (framesPerSecond <= 0) { framesPerSecond = 60; }
 	}
 #endif
 
