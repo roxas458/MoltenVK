@@ -1686,8 +1686,13 @@ VkResult MVKPresentableSwapchainImage::presentCAMetalDrawable(id<MTLCommandBuffe
 		signal(fence);
 		if (fence) { fence->release(); }
 		[mtlDrwbl release];
+		// The image may be detached or destroyed while this handler is pending.
+		// Notify under the detachment lock and before releasing our image reference.
+		{
+			lock_guard<mutex> lock(_detachmentLock);
+			if (_swapchain) { _swapchain->notifyPresentComplete(presentInfo); }
+		}
 		release();
-		if (_swapchain) { _swapchain->notifyPresentComplete(presentInfo); }
 	}];
 
 	signal(signaler.semaphore, signaler.semaphoreSignalToken, mtlCmdBuff);
@@ -1809,7 +1814,7 @@ MVKPresentableSwapchainImage::MVKPresentableSwapchainImage(MVKDevice* device,
 			mtlTexDesc.usage = MTLTextureUsageRenderTarget;
 			mtlTexDesc.storageMode = MTLStorageModePrivate;
 
-			_mtlTextureHeadless = [[getMTLDevice() newTextureWithDescriptor: mtlTexDesc] retain];	// retained
+			_mtlTextureHeadless = [getMTLDevice() newTextureWithDescriptor: mtlTexDesc];	// owned by this image
 		}
 	}
 }
