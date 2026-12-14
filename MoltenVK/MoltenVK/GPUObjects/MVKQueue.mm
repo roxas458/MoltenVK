@@ -227,7 +227,8 @@ void MVKQueue::handleMTLCommandBufferError(id<MTLCommandBuffer> mtlCmdBuff) {
 	VkResult vkErr = VK_ERROR_UNKNOWN;
 	bool markDeviceLoss = !getMVKConfig().resumeLostDevice;
 	bool markPhysicalDeviceLoss = false;
-	switch (mtlCmdBuff.error.code) {
+	NSError* mtlError = mtlCmdBuff.error;
+	switch (mtlError.code) {
 		case MTLCommandBufferErrorBlacklisted:
 		case MTLCommandBufferErrorNotPermitted:	// May also be used for command buffers executed in the background without the right entitlement.
 #if MVK_MACOS && !MVK_MACCAT
@@ -252,12 +253,13 @@ void MVKQueue::handleMTLCommandBufferError(id<MTLCommandBuffer> mtlCmdBuff) {
 		getDevice()->markLost(markPhysicalDeviceLoss);
 	}
 	reportResult(vkErr, (markDeviceLoss ? MVK_CONFIG_LOG_LEVEL_ERROR : MVK_CONFIG_LOG_LEVEL_WARNING),
-				 "%s VkDevice after MTLCommandBuffer \"%s\" execution failed (code %li): %s",
+				 "%s VkDevice after MTLCommandBuffer \"%s\" execution failed (code %li): %s [domain: %s]",
 				 (markDeviceLoss ? "Lost" : "Resumed"),
 				 (mtlCmdBuff.label ? mtlCmdBuff.label.UTF8String : ""),
-				 mtlCmdBuff.error.code, mtlCmdBuff.error.localizedDescription.UTF8String);
+				 (long)mtlError.code, mtlError.localizedDescription.UTF8String ?: "No Metal error description",
+				 mtlError.domain.UTF8String ?: "Unknown");
 
-	if (NSArray<id<MTLCommandBufferEncoderInfo>>* mtlEncInfo = mtlCmdBuff.error.userInfo[MTLCommandBufferEncoderInfoErrorKey]) {
+	if (NSArray<id<MTLCommandBufferEncoderInfo>>* mtlEncInfo = mtlError.userInfo[MTLCommandBufferEncoderInfoErrorKey]) {
 		MVKLogInfo("Encoders for %p \"%s\":", mtlCmdBuff, mtlCmdBuff.label ? mtlCmdBuff.label.UTF8String : "");
 		for (id<MTLCommandBufferEncoderInfo> enc in mtlEncInfo) {
 			MVKLogInfo(" - %s: %s", enc.label.UTF8String, mvkStringFromMTLCommandEncoderErrorState(enc.errorState));
