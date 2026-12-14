@@ -1648,13 +1648,48 @@ id<MTLTexture> MVKPresentableSwapchainImage::getMTLTexture(uint8_t planeIndex) {
 // Pass MVKImagePresentInfo by value because it may not exist when the callback runs.
 VkResult MVKPresentableSwapchainImage::presentCAMetalDrawable(id<MTLCommandBuffer> mtlCmdBuff,
 															  MVKImagePresentInfo presentInfo) {
-	_swapchain->renderWatermark(getMTLTexture(0), mtlCmdBuff);
+	// Sending messages to a nil command buffer would silently skip all callbacks.
+	// Do not take any additional image, drawable, fence, or signaler ownership.
+	if (!mtlCmdBuff) {
+		return reportError(VK_ERROR_OUT_OF_POOL_MEMORY, "Cannot present swapchain image without a Metal command buffer.");
+	}
+
+	// Acquire the drawable once, and do not encode a watermark without a texture.
+	id<CAMetalDrawable> mtlDrwbl = getCAMetalDrawable();
+	id<MTLTexture> mtlTexture = _mtlTextureHeadless ? _mtlTextureHeadless : mtlDrwbl.texture;
+	if (mtlTexture) { _swapchain->renderWatermark(mtlTexture, mtlCmdBuff); }
+
+	// A nil drawable cannot deliver a presented-handler callback. Complete the
+	// signaler from the command buffer instead, without recording a display timing.
+	// Headless rendering intentionally has no drawable; an on-screen failure does not.
+	if (!mtlDrwbl) {
+		bool headless = _mtlTextureHeadless != nil;
+		VkResult result = getConfigurationResult();
+		if (!headless && result == VK_SUCCESS) {
+			result = reportError(VK_ERROR_OUT_OF_DATE_KHR, "No CAMetalDrawable available for on-screen presentation.");
+		}
+		auto signaler = getPresentationSignaler();
+		auto* fence = presentInfo.fence;
+		retain();
+		if (fence) { fence->retain(); }
+		[mtlCmdBuff addCompletedHandler: ^(id<MTLCommandBuffer> mcb) {
+			signalAndUntrack(signaler);
+			signal(fence);
+			if (fence) { fence->release(); }
+			if (headless && result == VK_SUCCESS && mcb.status == MTLCommandBufferStatusCompleted) {
+				lock_guard<mutex> lock(_detachmentLock);
+				if (_swapchain) { _swapchain->notifyPresentComplete(presentInfo); }
+			}
+			release();
+		}];
+		signal(signaler.semaphore, signaler.semaphoreSignalToken, mtlCmdBuff);
+		return result;
+	}
 
 	// According to Apple, it is more performant to call MTLDrawable present from within a
 	// MTLCommandBuffer scheduled-handler than it is to call MTLCommandBuffer presentDrawable:.
 	// But get current drawable now, intead of in handler, because a new drawable might be acquired by then.
 	// Attach present handler before presenting to avoid race condition.
-	id<CAMetalDrawable> mtlDrwbl = getCAMetalDrawable();
 	MVKSwapchainSignaler signaler = getPresentationSignaler();
 	[mtlCmdBuff addScheduledHandler: ^(id<MTLCommandBuffer> mcb) {
 
