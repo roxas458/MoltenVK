@@ -115,6 +115,10 @@ bool MoltenVKShaderConverterTool::convertSPIRV(string& spvInFile, string& mslOut
 		log(errMsg.data());
 		return false;
 	}
+	if (fileContents.size() < 5 * sizeof(uint32_t) || fileContents.size() % sizeof(uint32_t)) {
+		log("Invalid SPIR-V file size: expected a complete header and 32-bit words.");
+		return false;
+	}
 	bytesToSPIRV(fileContents, spv);
 
 	return convertSPIRV(spv, spvInFile, mslOutFile, _shouldLogConversions);
