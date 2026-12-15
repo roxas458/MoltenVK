@@ -352,15 +352,24 @@ MVK_PUBLIC_SYMBOL bool SPIRVToMSLConverter::convert(SPIRVToMSLConversionConfigur
 
 #ifndef SPIRV_CROSS_EXCEPTIONS_TO_ASSERTIONS
 	} catch (CompilerError& ex) {
-		string errMsg("SPIR-V to MSL conversion error: ");
+		string errMsg("SPIR-V to MSL conversion error (entry point: ");
+		errMsg += shaderConfig.options.entryPointName.empty() ? "<default>" : shaderConfig.options.entryPointName;
+		errMsg += ", stage: " + std::to_string(static_cast<unsigned>(shaderConfig.options.entryPointStage)) + "): ";
 		errMsg += ex.what();
-		logError(conversionResult.resultLog, errMsg.data());
+		wasConverted = logError(conversionResult.resultLog, errMsg.data());
         if (shouldLogMSL && pMSLCompiler) {
 			auto partialMSL = pMSLCompiler->get_partial_source();
             logSource(conversionResult.resultLog, partialMSL, "MSL", "Partially converted");
         }
 	}
 #endif
+
+	// A failed construction or compilation must not query incomplete reflection data.
+	if (!wasConverted) {
+		delete pMSLCompiler;
+		conversionResult.msl.clear();
+		return false;
+	}
 
 	// Populate the shader conversion results with info from the compilation run,
 	// and mark which vertex attributes and resource bindings are used by the shader
