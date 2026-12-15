@@ -227,8 +227,14 @@ MVKShaderLibrary::MVKShaderLibrary(MVKVulkanAPIDeviceObject* owner,
 
 void MVKShaderLibrary::compileLibrary(const string& msl,
 									  const vector<pair<uint32_t, MVKShaderMacroValue> >* specializationMacroDef) {
-	MVKShaderLibraryCompiler* slc = new MVKShaderLibraryCompiler(_owner);
 	NSString* nsSrc = [[NSString alloc] initWithUTF8String: msl.c_str()];	// temp retained
+	if (!nsSrc || !nsSrc.length) {
+		[nsSrc release];
+		_mtlLibrary = nil;
+		_owner->setConfigurationResult(reportError(VK_ERROR_INITIALIZATION_FAILED, "Metal shader source is empty or invalid UTF-8."));
+		return;
+	}
+	MVKShaderLibraryCompiler* slc = new MVKShaderLibraryCompiler(_owner);
 
 	// If specialization macro is used, translate the id to macro information and pass it to compiler
 	vector<pair<MSLSpecializationMacroInfo, MVKShaderMacroValue>> macro_def;
@@ -270,8 +276,9 @@ MVKShaderLibrary::MVKShaderLibrary(MVKVulkanAPIDeviceObject* owner,
 MVKShaderLibrary::MVKShaderLibrary(const MVKShaderLibrary& other) :
 	MVKBaseDeviceObject(other._device),
 	_owner(other._owner),
-	_maySpecializeWithMacro(other._maySpecializeWithMacro),
-	_specializationVariants(other._specializationVariants) {
+	_maySpecializeWithMacro(other._maySpecializeWithMacro) {
+
+	// Variants are owned by their original library; rebuild lazily in this copy.
 
 	_mtlLibrary = [other._mtlLibrary retain];
 	_shaderConversionResultInfo = other._shaderConversionResultInfo;
@@ -279,6 +286,10 @@ MVKShaderLibrary::MVKShaderLibrary(const MVKShaderLibrary& other) :
 }
 
 MVKShaderLibrary& MVKShaderLibrary::operator=(const MVKShaderLibrary& other) {
+	if (this == &other) { return *this; }
+	for (auto& item : _specializationVariants) { delete item.second; }
+	_specializationVariants.clear();
+	_maySpecializeWithMacro = other._maySpecializeWithMacro;
 	if (_mtlLibrary != other._mtlLibrary) {
 		[_mtlLibrary release];
 		_mtlLibrary = [other._mtlLibrary retain];
@@ -293,7 +304,11 @@ MVKShaderLibrary& MVKShaderLibrary::operator=(const MVKShaderLibrary& other) {
 // If err object exists, and the MTLLibrary was created, the compilation succeeded, but with warnings.
 // If err object exists, and the MTLLibrary was not created, the compilation failed.
 void MVKShaderLibrary::handleCompilationError(NSError* err, const char* opDesc) {
-    if ( !err ) return;
+    if (!err && _mtlLibrary) { return; }
+    if (!err) {
+        _owner->setConfigurationResult(reportError(VK_ERROR_INITIALIZATION_FAILED, "%s failed without a Metal error description.", opDesc));
+        return;
+    }
 
     if (_mtlLibrary) {
         MVKLogInfo("%s succeeded with warnings (Error code %li):\n%s", opDesc, (long)err.code, err.localizedDescription.UTF8String);
@@ -498,7 +513,11 @@ MVKShaderModule::MVKShaderModule(MVKDevice* device,
 	uint32_t magicNum = *pCreateInfo->pCode;
 	switch (magicNum) {
 		case kMVKMagicNumberSPIRVCode: {					// SPIR-V code
-			size_t spvCount = (codeSize + 3) >> 2;			// Round up if byte length not exactly on uint32_t boundary
+			if (codeSize < 5 * sizeof(uint32_t) || codeSize % sizeof(uint32_t)) {
+				setConfigurationResult(reportError(VK_ERROR_INITIALIZATION_FAILED, "vkCreateShaderModule(): Invalid SPIR-V size (%zu bytes).", codeSize));
+				return;
+			}
+			size_t spvCount = codeSize / sizeof(uint32_t);
 
 			uint64_t startTime = getPerformanceTimestamp();
 			codeHash = mvkHash(pCreateInfo->pCode, spvCount);
@@ -510,6 +529,10 @@ MVKShaderModule::MVKShaderModule(MVKDevice* device,
 		}
 		case kMVKMagicNumberMSLSourceCode: {				// MSL source code
 			size_t hdrSize = sizeof(MVKMSLSPIRVHeader);
+			if (codeSize <= hdrSize) {
+				setConfigurationResult(reportError(VK_ERROR_INITIALIZATION_FAILED, "vkCreateShaderModule(): MSL payload is missing or truncated."));
+				return;
+			}
 			char* pMSLCode = (char*)(uintptr_t(pCreateInfo->pCode) + hdrSize);
 			size_t mslCodeLen = codeSize - hdrSize;
 
@@ -519,13 +542,19 @@ MVKShaderModule::MVKShaderModule(MVKDevice* device,
 			addPerformanceInterval(getPerformanceStats().shaderCompilation.hashShaderCode, startTime);
 
 			SPIRVToMSLConversionResult conversionResult;
-			conversionResult.msl = pMSLCode;
+			conversionResult.msl.assign(pMSLCode, mslCodeLen);
+			auto terminator = conversionResult.msl.find('\0');
+			if (terminator != string::npos) { conversionResult.msl.resize(terminator); }
 			_directMSLLibrary = new MVKShaderLibrary(this, conversionResult);
 
 			break;
 		}
 		case kMVKMagicNumberMSLCompiledCode: {				// MSL compiled binary code
 			size_t hdrSize = sizeof(MVKMSLSPIRVHeader);
+			if (codeSize <= hdrSize) {
+				setConfigurationResult(reportError(VK_ERROR_INITIALIZATION_FAILED, "vkCreateShaderModule(): MSL payload is missing or truncated."));
+				return;
+			}
 			char* pMSLCode = (char*)(uintptr_t(pCreateInfo->pCode) + hdrSize);
 			size_t mslCodeLen = codeSize - hdrSize;
 
